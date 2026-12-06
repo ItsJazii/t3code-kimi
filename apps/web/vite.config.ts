@@ -234,7 +234,6 @@ export default defineConfig(() => {
                 prefix,
                 {
                   target: devProxyTarget,
-                  changeOrigin: true,
                   ...(prefix === "/ws" ? { ws: true } : {}),
                 },
               ]),

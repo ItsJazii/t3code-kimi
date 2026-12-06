@@ -137,11 +137,29 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
+import { DESKTOP_RENDERER_ORIGINS } from "./http.ts";
 import * as RelayClient from "@t3tools/shared/relayClient";
 const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const EDITOR_DISCOVERY_TIMEOUT = Duration.seconds(5);
+const hasAllowedWebSocketOrigin = (
+  request: HttpServerRequest.HttpServerRequest,
+  config: ServerConfig.ServerConfig["Service"],
+) => {
+  const origin = request.headers.origin;
+  if (origin === undefined) return true;
+
+  const requestUrl = HttpServerRequest.toURL(request);
+  if (Option.isNone(requestUrl)) return false;
+
+  return (
+    origin === requestUrl.value.origin ||
+    origin === config.devUrl?.origin ||
+    config.devAllowedOrigins.includes(origin) ||
+    DESKTOP_RENDERER_ORIGINS.includes(origin)
+  );
+};
 
 export const resolveAvailableEditorsForConfig = <A, E, R>(
   discovery: Effect.Effect<ReadonlyArray<A>, E, R>,
@@ -2474,6 +2492,18 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         const request = yield* HttpServerRequest.HttpServerRequest;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const sessions = yield* SessionStore.SessionStore;
+        const config = yield* ServerConfig.ServerConfig;
+        const requestUrl = HttpServerRequest.toURL(request);
+        const hasWebSocketTicket =
+          Option.isSome(requestUrl) &&
+          (requestUrl.value.searchParams.get("wsTicket")?.trim().length ?? 0) > 0;
+        if (
+          !hasWebSocketTicket &&
+          request.cookies[sessions.cookieName] !== undefined &&
+          !hasAllowedWebSocketOrigin(request, config)
+        ) {
+          return yield* failEnvironmentAuthInvalid("invalid_credential");
+        }
         const analytics = yield* AnalyticsService.AnalyticsService;
         const session = yield* serverAuth.authenticateWebSocketUpgrade(request).pipe(
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
